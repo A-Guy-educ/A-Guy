@@ -87,6 +87,23 @@ export async function POST(request: NextRequest) {
     'paypal-auth-algo': request.headers.get('paypal-auth-algo') || '',
   }
 
+  // 2b. Replay guard (#2839): reject transmissions older than 5 minutes.
+  // PayPal signs transmission-time into the signature, so a captured
+  // payload can't be re-dated — but without this check an old capture
+  // stays valid forever. Dedup protects replays of the *same* event;
+  // this bounds the capture window itself.
+  const transmissionTime = headers['paypal-transmission-time']
+  if (transmissionTime) {
+    const sentAt = Date.parse(transmissionTime)
+    if (!Number.isNaN(sentAt) && Math.abs(Date.now() - sentAt) > 5 * 60 * 1000) {
+      payload.logger.warn(
+        { transmissionTime },
+        'PayPal webhook: transmission-time outside 5-minute window — rejecting as replay',
+      )
+      return NextResponse.json({ error: 'Stale transmission' }, { status: 400 })
+    }
+  }
+
   // 3. Verify webhook signature
   try {
     const isValid = await verifyPayPalWebhook(body, headers)
